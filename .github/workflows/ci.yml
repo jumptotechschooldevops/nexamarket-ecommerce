@@ -97,6 +97,7 @@ jobs:
     timeout-minutes: 20
 
     env:
+      BASH_ENV: /dev/null
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
 
