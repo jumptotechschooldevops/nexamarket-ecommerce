@@ -1,0 +1,31 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nexamarket-db-migrate
+  namespace: nexamarket
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: migrate
+          image: 668484272259.dkr.ecr.us-east-2.amazonaws.com/nexamarket-ecommerce-backend:906a67e49d3d9eaedb59a2541bf6f2eb6c10a1d9
+          command: ["node", "dist/db/migrate.js"]
+          envFrom:
+            - configMapRef:
+                name: nexamarket-config
+            - secretRef:
+                name: nexamarket-secrets
+          volumeMounts:
+            - name: migrations
+              mountPath: /app/dist/db/migrations
+              readOnly: true
+      volumes:
+        - name: migrations
+          configMap:
+            name: nexamarket-migrations

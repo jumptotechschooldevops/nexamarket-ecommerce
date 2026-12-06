@@ -1,4 +1,12 @@
-# NexaMarket
+# JumpToTech — DevOps & Kubernetes Masterclass
+
+## Student Documentation
+
+[START HERE — Complete Step-by-Step Guide](docs/START-HERE.md)
+
+[Kubernetes Lesson YAML Files](k8s/lesson/)
+
+[Architecture Diagrams](docs/images/)# NexaMarket
 
 NexaMarket is a fictional enterprise multi-vendor e-commerce marketplace — inspired by Amazon and eBay —
 built to demonstrate real-world Software Development, DevOps, CI/CD, Cloud Engineering and Site Reliability
