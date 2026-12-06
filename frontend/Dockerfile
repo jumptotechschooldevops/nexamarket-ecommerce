@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 
 # ---- deps ----
-FROM node:20-alpine AS deps
+FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
 # ---- build ----
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 WORKDIR /app
 ARG VITE_API_URL=/api
 ENV VITE_API_URL=${VITE_API_URL}
@@ -16,7 +16,11 @@ COPY . .
 RUN npm run build
 
 # ---- runtime: unprivileged nginx serving the static SPA ----
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:stable-alpine AS runtime
+
+USER root
+RUN apk upgrade --no-cache
+USER 101
 
 ENV BACKEND_UPSTREAM=backend:4000
 
