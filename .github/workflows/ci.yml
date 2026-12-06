@@ -92,7 +92,9 @@ jobs:
 
   sonarqube:
     name: SonarQube Code Quality
-    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, linux, x64, sonarqube]
+    timeout-minutes: 20
 
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -154,10 +156,33 @@ jobs:
       - frontend
       - backend
       - sonarqube
+    if: ${{ always() && !cancelled() }}
 
     steps:
       - name: Review CI results
-        run: echo "All CI checks passed successfully"
+        env:
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          SONAR_RESULT: ${{ needs.sonarqube.result }}
+        run: |
+          if [ "$FRONTEND_RESULT" != "success" ]; then
+            echo "Frontend CI failed"
+            exit 1
+          fi
+
+          if [ "$BACKEND_RESULT" != "success" ]; then
+            echo "Backend CI failed"
+            exit 1
+          fi
+
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            if [ "$SONAR_RESULT" != "success" ]; then
+              echo "SonarQube quality gate failed"
+              exit 1
+            fi
+          fi
+
+          echo "All required CI checks passed"
 
   # ==========================================
   # 5. DOCKER BUILD AND SECURITY SCAN
@@ -304,7 +329,11 @@ jobs:
           echo "## NexaMarket CI Results" >> "$GITHUB_STEP_SUMMARY"
           echo "- Frontend checks passed" >> "$GITHUB_STEP_SUMMARY"
           echo "- Backend tests passed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- SonarQube quality gates passed" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "- SonarQube quality gates passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- SonarQube analysis skipped for this branch" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "- Docker images built successfully" >> "$GITHUB_STEP_SUMMARY"
           echo "- Trivy security scans passed" >> "$GITHUB_STEP_SUMMARY"
           echo "- Image tag: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
