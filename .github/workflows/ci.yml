@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -11,14 +12,18 @@ permissions:
   contents: read
 
 env:
-  AWS_REGION: us-east-1
-  ECR_FRONTEND: nexamarket-frontend
-  ECR_BACKEND: nexamarket-backend
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  ECR_FRONTEND: ${{ vars.ECR_REPOSITORY_FRONTEND }}
+  ECR_BACKEND: ${{ vars.ECR_REPOSITORY_BACKEND }}
 
 jobs:
 
+  # ==========================================
+  # 1. FRONTEND CI
+  # ==========================================
+
   frontend:
-    name: Frontend - Lint, Build and Unit Test
+    name: Frontend - Lint, Test and Build
     runs-on: ubuntu-latest
 
     defaults:
@@ -33,6 +38,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -48,8 +55,12 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+  # ==========================================
+  # 2. BACKEND CI
+  # ==========================================
+
   backend:
-    name: Backend
+    name: Backend - Unit Tests
     runs-on: ubuntu-latest
 
     defaults:
@@ -64,6 +75,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -73,9 +86,15 @@ jobs:
         env:
           CI: 'true'
 
+  # ==========================================
+  # 3. SONARQUBE CODE QUALITY
+  # ==========================================
+
   sonarqube:
     name: SonarQube Code Quality
-    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, linux, x64, sonarqube]
+    timeout-minutes: 20
 
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -87,135 +106,92 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Debug SonarQube configuration
+      - name: Check SonarQube connectivity
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "===== 1. CHECK GITHUB SECRETS ====="
-
           if [ -z "$SONAR_TOKEN" ]; then
-            echo "ERROR: SONAR_TOKEN is missing"
+            echo "SONAR_TOKEN is missing"
             exit 1
           fi
-
-          echo "SUCCESS: SONAR_TOKEN exists"
 
           if [ -z "$SONAR_HOST_URL" ]; then
-            echo "ERROR: SONAR_HOST_URL is missing"
+            echo "SONAR_HOST_URL is missing"
             exit 1
           fi
 
-          echo "SUCCESS: SONAR_HOST_URL exists"
-
-          echo "===== 2. CHECK URL FORMAT ====="
-
-          case "$SONAR_HOST_URL" in
-            https://*|http://*)
-              echo "SUCCESS: URL format is correct"
-              ;;
-            *)
-              echo "ERROR: Invalid URL scheme"
-              exit 1
-              ;;
-          esac
-
-          BASE_URL="${SONAR_HOST_URL%/}"
-
-          echo "===== 3. CHECK SERVER CONNECTIVITY ====="
-
-          curl -fsS --connect-timeout 10 --max-time 30 \
-            "$BASE_URL/api/system/status" \
-            | jq -e '.status == "UP"'
-
-          echo "SUCCESS: SonarQube server is UP"
-
-          echo "===== 4. CHECK TOKEN AUTHENTICATION ====="
-
-          HTTP_CODE=$(curl -sS \
+          curl -fsS \
             --connect-timeout 10 \
             --max-time 30 \
-            -u "$SONAR_TOKEN:" \
-            -o /tmp/sonar-auth.json \
-            -w '%{http_code}' \
-            "$BASE_URL/api/authentication/validate")
+            "${SONAR_HOST_URL%/}/api/system/status" \
+            -o /tmp/sonar-status.json
 
-          echo "HTTP status: $HTTP_CODE"
+          jq -e '.status == "UP"' /tmp/sonar-status.json
 
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "ERROR: SonarQube authentication request failed"
-            exit 1
-          fi
-
-          if ! jq -e '.valid == true' /tmp/sonar-auth.json; then
-            echo "ERROR: SonarQube rejected the token"
-            exit 1
-          fi
-
-          echo "SUCCESS: SonarQube token is valid"
-
-          echo "===== 5. CHECK PROJECT CONFIGURATION ====="
-
-          for DIR in frontend backend; do
-            FILE="$DIR/sonar-project.properties"
-
-            if [ ! -f "$FILE" ]; then
-              echo "ERROR: Missing $FILE"
-              exit 1
-            fi
-
-            echo "Checking $FILE"
-            grep '^sonar.projectKey=' "$FILE"
-
-            KEY=$(sed -n 's/^sonar.projectKey=//p' "$FILE" | tr -d '\r')
-
-            HTTP_CODE=$(curl -sS \
-              --connect-timeout 10 \
-              --max-time 30 \
-              -u "$SONAR_TOKEN:" \
-              --get \
-              --data-urlencode "component=$KEY" \
-              -o /tmp/sonar-project.json \
-              -w '%{http_code}' \
-              "$BASE_URL/api/components/show")
-
-            echo "Project: $KEY"
-            echo "HTTP status: $HTTP_CODE"
-
-            if [ "$HTTP_CODE" != "200" ]; then
-              echo "WARNING: Project visibility or existence check failed"
-            fi
-          done
-
-          echo "===== DIAGNOSTICS COMPLETED ====="
-
-      - name: SonarQube Frontend
+      - name: SonarQube Frontend Scan
         uses: SonarSource/sonarqube-scan-action@v5
         with:
           projectBaseDir: frontend
-          args: -X
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
 
-      - name: SonarQube Backend
+      - name: SonarQube Backend Scan
         uses: SonarSource/sonarqube-scan-action@v5
         with:
           projectBaseDir: backend
-          args: -X
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
+  # ==========================================
+  # 4. CI REVIEW
+  # ==========================================
 
   review:
     name: CI Review
     runs-on: ubuntu-latest
-    needs: [frontend, backend, sonarqube]
+    needs:
+      - frontend
+      - backend
+      - sonarqube
+    if: ${{ always() && !cancelled() }}
 
     steps:
       - name: Review CI results
-        run: echo "All CI checks passed successfully"
+        env:
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          SONAR_RESULT: ${{ needs.sonarqube.result }}
+        run: |
+          if [ "$FRONTEND_RESULT" != "success" ]; then
+            echo "Frontend CI failed"
+            exit 1
+          fi
+
+          if [ "$BACKEND_RESULT" != "success" ]; then
+            echo "Backend CI failed"
+            exit 1
+          fi
+
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            if [ "$SONAR_RESULT" != "success" ]; then
+              echo "SonarQube quality gate failed"
+              exit 1
+            fi
+          fi
+
+          echo "All required CI checks passed"
+
+  # ==========================================
+  # 5. DOCKER BUILD AND SECURITY SCAN
+  # ==========================================
 
   docker-build-push:
-    name: Build and Push to ECR
+    name: Docker Build, Trivy Scan and ECR Push
     runs-on: ubuntu-latest
-    needs: [review]
-
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: review
 
     permissions:
       contents: read
@@ -225,77 +201,145 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Debug OIDC claims
-        shell: bash
-        run: |
-          set -euo pipefail
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-          TOKEN=$(curl -fsS \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
-            | jq -er '.value')
+      # --------------------------------------
+      # BUILD FRONTEND IMAGE
+      # --------------------------------------
 
-          echo "::add-mask::$TOKEN"
-          export TOKEN
+      - name: Build frontend Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: nexamarket-frontend:${{ github.sha }}
 
-          python3 - <<'PY'
-          import os
-          import json
-          import base64
+      # --------------------------------------
+      # BUILD BACKEND IMAGE
+      # --------------------------------------
 
-          payload = os.environ["TOKEN"].split(".")[1]
-          payload += "=" * (-len(payload) % 4)
-          claims = json.loads(base64.urlsafe_b64decode(payload))
+      - name: Build backend Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: nexamarket-backend:${{ github.sha }}
 
-          for key in [
-              "iss",
-              "aud",
-              "sub",
-              "repository",
-              "repository_id",
-              "repository_owner_id",
-              "ref",
-              "event_name"
-          ]:
-              print(f"{key}: {claims.get(key)}")
-          PY
+      # --------------------------------------
+      # TRIVY FRONTEND SECURITY SCAN
+      # --------------------------------------
 
-          unset TOKEN
+      - name: Trivy Frontend Scan
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: nexamarket-frontend:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+
+      # --------------------------------------
+      # TRIVY BACKEND SECURITY SCAN
+      # --------------------------------------
+
+      - name: Trivy Backend Scan
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: nexamarket-backend:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os,library'
+          severity: 'HIGH,CRITICAL'
+
+      # --------------------------------------
+      # AWS AUTHENTICATION USING OIDC
+      # --------------------------------------
 
       - name: Configure AWS credentials
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Verify AWS authentication
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: aws sts get-caller-identity
 
       - name: Login to Amazon ECR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      # --------------------------------------
+      # TAG AND PUSH FRONTEND IMAGE
+      # --------------------------------------
 
-      - name: Build and push frontend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          file: ./frontend/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND }}:${{ github.sha }}
-            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND }}:latest
+      - name: Push frontend image to ECR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag nexamarket-frontend:$IMAGE_TAG \
+            $ECR_REGISTRY/$ECR_FRONTEND:$IMAGE_TAG
 
-      - name: Build and push backend image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./backend
-          file: ./backend/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND }}:${{ github.sha }}
-            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND }}:latest
+          docker tag nexamarket-frontend:$IMAGE_TAG \
+            $ECR_REGISTRY/$ECR_FRONTEND:latest
+
+          docker push $ECR_REGISTRY/$ECR_FRONTEND:$IMAGE_TAG
+
+          docker push $ECR_REGISTRY/$ECR_FRONTEND:latest
+
+      # --------------------------------------
+      # TAG AND PUSH BACKEND IMAGE
+      # --------------------------------------
+
+      - name: Push backend image to ECR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker tag nexamarket-backend:$IMAGE_TAG \
+            $ECR_REGISTRY/$ECR_BACKEND:$IMAGE_TAG
+
+          docker tag nexamarket-backend:$IMAGE_TAG \
+            $ECR_REGISTRY/$ECR_BACKEND:latest
+
+          docker push $ECR_REGISTRY/$ECR_BACKEND:$IMAGE_TAG
+
+          docker push $ECR_REGISTRY/$ECR_BACKEND:latest
+
+      # --------------------------------------
+      # FINAL SUMMARY
+      # --------------------------------------
+
+      - name: CI Summary
+        run: |
+          echo "## NexaMarket CI Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Frontend checks passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Backend tests passed" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "- SonarQube quality gates passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- SonarQube analysis skipped for this branch" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- Docker images built successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Trivy security scans passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image tag: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "- Images published to AWS ECR" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ECR publication skipped for this branch" >> "$GITHUB_STEP_SUMMARY"
+          fi
